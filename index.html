@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jasmine Dispatch</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+*{box-sizing:border-box}body{font-family:Georgia,serif;margin:0;background:#f7f3e8;color:#14201a}
+header{background:linear-gradient(135deg,#032e20,#07563a);color:#d4af37;text-align:center;padding:42px 20px;border-bottom:5px solid #d4af37}
+.logo{width:76px;height:76px;margin:auto;border:2px solid #d4af37;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:42px}
+h1{letter-spacing:5px;margin:14px 0 4px}header p{color:#fff;font-style:italic;margin:0}
+.card{max-width:720px;margin:22px auto;background:#fff;padding:24px;border-radius:18px;box-shadow:0 10px 35px rgba(0,0,0,.12);border-top:5px solid #d4af37}
+input,select,button{width:100%;padding:15px;margin:7px 0;border-radius:12px;border:1px solid #ddd;font-size:16px}
+button{background:#063d2a;color:#f1d98a;font-weight:bold;border:none;cursor:pointer}
+button.gold{background:#d4af37;color:#063d2a}
+.ride{border:1px solid #eee;border-left:6px solid #d4af37;padding:16px;margin:14px 0;border-radius:12px;background:#fffdf5}
+.hidden{display:none}.status{color:#07563a;font-weight:bold;text-transform:uppercase}
+</style></head><body>
+<header><div class="logo">J</div><h1>JASMINE</h1><p>Dispatch • Reliable Rides, Accountable Drivers</p></header>
+<div class="card" id="authBox">
+<h2>Welcome</h2>
+<input id="name" placeholder="Full name (new account)">
+<input id="phone" placeholder="Phone number (new account)">
+<input id="car" placeholder="Car e.g. Toyota Camry (driver only)">
+<input id="plate" placeholder="Plate number (driver only)">
+<select id="role"><option value="passenger">Passenger</option><option value="driver">Driver</option></select>
+<input id="email" placeholder="Email">
+<input id="password" type="password" placeholder="Password">
+<button class="gold" onclick="register()">Create Account</button>
+<button onclick="login()">Login</button>
+<p id="msg"></p>
+</div>
+<div class="card hidden" id="appBox">
+<h2 id="welcome"></h2><button onclick="logout()">Logout</button>
+<div id="passengerBox" class="hidden"><h3>Book a Luxury Ride</h3>
+<input id="pickup" placeholder="Pickup location"><input id="destination" placeholder="Destination">
+<button class="gold" onclick="book()">Book Ride</button><h3>My Rides</h3><div id="myRides"></div></div>
+<div id="driverBox" class="hidden"><h3>Ride Requests</h3><div id="driverRides"></div></div>
+<div id="adminBox" class="hidden"><h3>Admin: All Rides</h3><div id="adminRides"></div>
+<h3>Admin: Drivers Monthly Performance</h3><div id="adminDrivers"></div></div>
+</div>
+<script>
+const db=supabase.createClient('https://ylbwztkxmvsomfxmttqs.supabase.co','sb_publishable_iHYoIjHcgfgBulRQm6beYw_I1xJpKGx');
+let me,profile;const $=id=>document.getElementById(id);
+async function register(){
+ localStorage.setItem('jasmine_profile',JSON.stringify({name:$('name').value,phone:$('phone').value,role:$('role').value,car:$('car').value,plate_number:$('plate').value,status:'active'}));
+ const {error}=await db.auth.signUp({email:$('email').value,password:$('password').value});
+ $('msg').innerText=error?error.message:'Account created. Check your email, click confirm link, then Login here.';
+}
+async function login(){const {error}=await db.auth.signInWithPassword({email:$('email').value,password:$('password').value});
+ if(error)$('msg').innerText=error.message;else loadApp();}
+async function logout(){await db.auth.signOut();location.reload();}
+async function loadApp(){
+ const {data}=await db.auth.getUser();me=data.user;if(!me)return;
+ let {data:p}=await db.from('profiles').select('*').eq('id',me.id).single();
+ if(!p){const s=JSON.parse(localStorage.getItem('jasmine_profile')||'null');
+  if(!s)return $('msg').innerText='Profile missing. Create account again on this phone.';
+  const r=await db.from('profiles').insert({id:me.id,...s}).select().single();
+  if(r.error)return $('msg').innerText=r.error.message;p=r.data;}
+ profile=p;$('authBox').classList.add('hidden');$('appBox').classList.remove('hidden');
+ $('welcome').innerText='Welcome, '+profile.name;
+ $(profile.role+'Box').classList.remove('hidden');refresh();
+ db.channel('live').on('postgres_changes',{event:'*',schema:'public',table:'rides'},refresh).subscribe();
+}
+async function book(){const {error}=await db.from('rides').insert({passenger_id:me.id,pickup:$('pickup').value,destination:$('destination').value,status:'pending'});
+ alert(error?error.message:'Ride booked. Waiting for driver...');refresh();}
+async function setStatus(id,status,extra={}){await db.from('rides').update({status,...extra}).eq('id',id);refresh();}
+async function rate(id,driverId){const stars=+prompt('Stars 1 to 5');if(!(stars>=1&&stars<=5))return alert('Enter 1 to 5');
+ const comment=prompt('Report about driver quality');
+ await db.from('ratings').insert({ride_id:id,passenger_id:me.id,driver_id:driverId,stars,comment});
+ await setStatus(id,'rated');}
+async function setDriver(id,status){await db.from('profiles').update({status}).eq('id',id);refresh();}
+function html(r,b=''){return `<div class="ride"><b>${r.pickup} → ${r.destination}</b><br>
+<span class="status">${r.status.replace('_',' ')}</span><br>
+Driver: ${r.driver?.name||'Waiting for driver...'} ${r.driver?.phone||''}<br>
+${r.driver?.car||''} ${r.driver?.plate_number||''}${b}</div>`;}
+async function refresh(){
+ const {data:rides}=await db.from('rides').select('*,driver:profiles!rides_driver_id_fkey(name,phone,car,plate_number)').order('id',{ascending:false});
+ if(profile.role==='passenger')$('myRides').innerHTML=rides.filter(r=>r.passenger_id===me.id)
+  .map(r=>html(r,r.status==='completed'?`<button onclick="rate(${r.id},'${r.driver_id}')">Rate Driver</button>`:'' )).join('')||'No rides yet';
+ if(profile.role==='driver'){
+  if(profile.status!=='active'){$('driverRides').innerHTML='<b>Your account is suspended by Admin.</b>';return;}
+  $('driverRides').innerHTML=rides.filter(r=>r.status==='pending'||r.driver_id===me.id).map(r=>{
+   let b='';if(r.status==='pending')b=`<button class="gold" onclick="setStatus(${r.id},'accepted',{driver_id:'${me.id}'})">Accept Ride</button>`;
+   if(r.status==='accepted')b=`<button onclick="setStatus(${r.id},'arrived')">I Have Arrived</button>`;
+   if(r.status==='arrived')b=`<button onclick="setStatus(${r.id},'in_progress')">Start Trip</button>`;
+   if(r.status==='in_progress')b=`<button onclick="setStatus(${r.id},'completed')">Complete Trip</button>`;
+   return html(r,b);}).join('')||'No ride requests';}
+ if(profile.role==='admin'){
+  $('adminRides').innerHTML=rides.map(r=>html(r)).join('')||'No rides';
+  const {data:drivers}=await db.from('profiles').select('*').eq('role','driver');
+  const {data:ratings}=await db.from('ratings').select('*');
+  $('adminDrivers').innerHTML=drivers.map(d=>{const m=ratings.filter(x=>x.driver_id===d.id);
+   const adj=((m.reduce((s,x)=>s+x.stars,0)+15)/(m.length+5)).toFixed(2);
+   const verdict=adj>=3?'GOOD':m.length>=10?'SACK / SUSPEND':'PROBATION';
+   return `<div class="ride"><b>${d.name}</b> ${d.phone}<br>${d.car||''} ${d.plate_number||''}<br>
+   Status: ${d.status} | Rated rides: ${m.length} | Stars: <b>${adj}</b> | ${verdict}
+   <button onclick="setDriver('${d.id}','suspended')">Suspend Driver</button>
+   <button class="gold" onclick="setDriver('${d.id}','active')">Restore Driver</button></div>`;}).join('')||'No drivers yet';}
+}
+loadApp();
+</script></body></html>
